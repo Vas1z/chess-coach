@@ -60,7 +60,10 @@ object Bot {
     }
 }
 
-class Stockfish(private val executable: String, private val evaluationFile: (() -> String)? = null) : Closeable {
+class Stockfish(
+    private val executable: String,
+    private val evaluationFile: (suspend () -> String)? = null,
+) : Closeable {
     private val lock = Mutex()
     @Volatile private var session: Session? = null
     @Volatile private var closed = false
@@ -84,11 +87,12 @@ class Stockfish(private val executable: String, private val evaluationFile: (() 
         } else "position fen ${position.fen}"
         withContext(Dispatchers.IO) {
             check(!closed) { "Движок закрыт" }
+            val network = if (session == null) evaluationFile?.invoke() else null
             for (attempt in 0..1) {
                 try {
                     val startupAllowance = if (session == null) 25_000L else 6_000L
                     return@withContext withTimeout(budget.millis + startupAllowance) {
-                        val active = session ?: start().also { session = it }
+                        val active = session ?: start(network ?: evaluationFile?.invoke()).also { session = it }
                         active.option("Threads", budget.threads.toString())
                         active.option("Hash", budget.hash.toString())
                         active.option("MultiPV", multiPv.toString())
@@ -135,13 +139,13 @@ class Stockfish(private val executable: String, private val evaluationFile: (() 
         }
     }
 
-    private suspend fun start(): Session {
+    private suspend fun start(network: String?): Session {
         val process = ProcessBuilder(executable).redirectErrorStream(true).start()
         val starting = Session(process)
         try {
             starting.send("uci")
             starting.until("uciok")
-            evaluationFile?.let { starting.send("setoption name EvalFile value ${it()}") }
+            network?.let { starting.send("setoption name EvalFile value $it") }
         } catch (failure: Exception) {
             starting.close()
             throw failure

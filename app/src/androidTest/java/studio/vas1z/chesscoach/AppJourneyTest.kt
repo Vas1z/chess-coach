@@ -27,7 +27,7 @@ class AppJourneyTest {
         shot("03-training")
         device.onNodeWithText("Подсказка").performScrollTo().performClick()
         device.onNodeWithText("Показать ход").performClick()
-        device.waitUntil(35_000) { device.onAllNodesWithText("Рекомендованный ход", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        device.waitUntil(120_000) { device.onAllNodesWithText("Рекомендованный ход", substring = true).fetchSemanticsNodes().isNotEmpty() }
         device.onNodeWithContentDescription("e2, пешка, белые").performScrollTo().performClick()
         device.onNodeWithContentDescription("e4, пусто").performClick()
         device.waitUntil(45_000) { device.onAllNodesWithContentDescription("e4, пешка, белые").fetchSemanticsNodes().isNotEmpty() && visible("Твой ход") }
@@ -68,7 +68,7 @@ class AppJourneyTest {
 
     private fun shot(name: String) {
         val image = device.onRoot().captureToImage().asAndroidBitmap()
-        val directory = File(device.activity.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
+        val directory = File(device.activity.filesDir, "screenshots").apply { mkdirs() }
         File(directory, "$name.png").outputStream().use { output -> check(image.compress(Bitmap.CompressFormat.PNG, 100, output)) }
     }
 }

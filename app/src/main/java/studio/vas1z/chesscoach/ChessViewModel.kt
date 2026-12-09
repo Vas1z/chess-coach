@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
@@ -19,6 +20,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import studio.vas1z.chesscoach.core.*
 import java.io.File
 import java.util.UUID
@@ -39,19 +42,53 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
     private val dao = database.dao()
     private val backup = Backup(database)
     private val preferences = SettingsStore(application)
-    private val stockfish = Stockfish(File(application.applicationInfo.nativeLibraryDir, "libstockfish.so").absolutePath) {
+    private val stockfish = Stockfish(
+        File(application.applicationInfo.nativeLibraryDir, "libstockfish.so").absolutePath,
+        ::prepareNetwork,
+    )
+
+    private suspend fun prepareNetwork(): String {
         val name = "nn-1a298aa575a0.nnue"
-        val target = File(application.noBackupFilesDir, name)
-        val assetLength = application.assets.openFd(name).use { it.length }
-        if (target.length() != assetLength) {
-            val temporary = File.createTempFile("nnue-", ".part", application.noBackupFilesDir)
-            try {
-                application.assets.open(name).use { input -> temporary.outputStream().use { input.copyTo(it) } }
-                check(temporary.length() == assetLength && temporary.renameTo(target))
-            } finally { temporary.delete() }
+        val directory = application.noBackupFilesDir
+        val target = File(directory, name)
+        application.assets.openFd(name).use { asset ->
+            if (target.length() != asset.length) {
+                directory.listFiles { _, file -> file.startsWith("nnue-") && file.endsWith(".part") }
+                    .orEmpty().forEach { it.delete() }
+                val temporary = File.createTempFile("nnue-", ".part", directory)
+                try {
+                    asset.createInputStream().use { input ->
+                        temporary.outputStream().use { output ->
+                            val source = input.channel
+                            val destination = output.channel
+                            var remaining = asset.length
+                            var offset = asset.startOffset
+                            val fallback = java.nio.ByteBuffer.allocateDirect(1024 * 1024)
+                            while (remaining > 0) {
+                                currentCoroutineContext().ensureActive()
+                                val count = minOf(remaining, 8L * 1024 * 1024)
+                                var copied = source.transferTo(offset, count, destination)
+                                if (copied == 0L) {
+                                    fallback.clear()
+                                    fallback.limit(minOf(remaining, fallback.capacity().toLong()).toInt())
+                                    val read = source.read(fallback, offset)
+                                    check(read > 0) { "Архив содержит неполную сеть NNUE" }
+                                    fallback.flip()
+                                    while (fallback.hasRemaining()) destination.write(fallback)
+                                    copied = read.toLong()
+                                }
+                                offset += copied
+                                remaining -= copied
+                            }
+                        }
+                    }
+                    check(temporary.length() == asset.length && temporary.renameTo(target))
+                } finally { temporary.delete() }
+            }
         }
-        target.absolutePath
+        return target.absolutePath
     }
+
     private val sharing = SharingStarted.Eagerly
     val profile = dao.profileFlow().stateIn(viewModelScope, sharing, null)
     val settings = preferences.data.stateIn(viewModelScope, sharing, Settings())
@@ -151,6 +188,7 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
             try { block(token) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (e: Exception) {
+                Log.w("ChessCoach", "Ошибка локального анализа", e)
                 if (token == generation) _session.update { it.copy(error = "Анализ прерван. Можно повторить вычисление.") }
             } finally {
                 if (token == generation) _session.update { it.copy(busy = false, detail = null) }
