@@ -47,6 +47,46 @@ class CoachTest {
         assertFalse(comment.body.contains("z9z8"))
     }
 
+    @Test fun tacticalContinuationAndPawnStructureFixtures() {
+        data class Fixture(val fen: String, val notation: String, val expected: Set<Motif>,
+            val assessment: MoveAssessment = pending)
+
+        val fool = Game(records = listOf("f2f3", "e7e5")).current
+        val mateFen = "7k/8/5KQ1/8/8/8/8/8 w - - 0 1"
+        val forcedMate = Line(1, 16, Score.Mate(1), listOf("g6g7"))
+        val greekGift = "rnbq1rk1/ppp2ppp/4pn2/3pP3/3P4/3B1N2/PPP2PPP/RNBQ1RK1 w - - 0 8"
+        val giftLine = listOf("d3h7", "g8h7", "f3g5", "h7g8", "d1h5")
+        val assessmentLine = Line(1, 18, Score.Centipawns(600), giftLine)
+        val cases = listOf(
+            Fixture("7k/8/8/4r3/8/8/3q4/K2Q4 w - - 0 1", "d1h5", setOf(Motif.DOUBLE_ATTACK)),
+            Fixture("6k1/4n3/8/4rn2/1B6/4p3/8/5RK1 w - - 0 1", "f1f5 e5f5 b4e7",
+                setOf(Motif.DEFLECTION, Motif.OVERLOAD)),
+            Fixture("7k/8/3r4/5q2/3n4/2B5/8/5RK1 w - - 0 1", "c3d4 d6d4 f1f5", setOf(Motif.REMOVAL)),
+            Fixture("6k1/8/8/8/1b6/8/RP6/4R1K1 w - - 0 1", "a2a3 b4a3 e1e8 g8h7 b2a3",
+                setOf(Motif.INTERMEZZO)),
+            Fixture(mateFen, "g6g7", setOf(Motif.MATE_THREAT),
+                MoveAssessment(Quality.BEST, forcedMate, forcedMate, 0.0, 0.5, false)),
+            Fixture(mateFen, "g6g5", setOf(Motif.MISSED_MATE),
+                MoveAssessment(Quality.MISSED_WIN, forcedMate, Line(1, 15, Score.Centipawns(230), listOf("g6g5")), 0.2, 0.5, false)),
+            Fixture(greekGift, giftLine.joinToString(" "), setOf(Motif.SACRIFICE),
+                MoveAssessment(Quality.BEST, assessmentLine, assessmentLine, 0.0, 0.7, false)),
+            Fixture("4k3/8/8/8/4p3/8/8/3Q2K1 w - - 0 3", "d1d3", setOf(Motif.QUEEN_EARLY)),
+            Fixture(fool.fen, "g2g4 d8h4", setOf(Motif.KING_SAFETY)),
+            Fixture("4k3/8/2p5/3n4/4P3/8/3P4/4K3 w - - 0 1", "e4d5",
+                setOf(Motif.WEAK_PAWN, Motif.DOUBLED, Motif.ISOLATED)),
+            Fixture("8/8/4k3/8/8/4K3/7P/8 w - - 0 1", "e3d3", setOf(Motif.ENDGAME),
+                pending.copy(quality = Quality.MISTAKE)),
+        )
+        for (case in cases) {
+            val position = Position.fromFen(case.fen)
+            val uci = case.notation.split(' ')
+            val line = Uci.legalVariation(position, uci)
+            assertEquals(case.notation, uci.size, line.size)
+            val found = CoachEngine.detect(position, line.first(), line, case.assessment).map { it.motif }.toSet()
+            assertTrue("${case.notation}: missing ${case.expected - found}", found.containsAll(case.expected))
+        }
+    }
+
     @Test fun searchQualityThresholdsAndMateScores() {
         val start = Position.fromFen()
         val move = start.move("a2a3")
