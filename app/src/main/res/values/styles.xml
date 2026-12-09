@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">ChessCoach</string>
+    <style name="Theme.ChessCoach" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#F5F8F1</item>
+    </style>
+</resources>

@@ -117,10 +117,10 @@ object CoachEngine {
         for ((target, rear) in linedPieces(after, move.to, enemy)) {
             val frontPiece = requireNotNull(after[target])
             val rearPiece = requireNotNull(after[rear])
-            if (rearPiece.kind == Kind.KING || rearPiece.kind.value > frontPiece.kind.value) {
-                add(Motif.PIN, "Фигура на ${squareName(target)} прикрывает ${squareName(rear)} по линии атаки.")
-            } else if (frontPiece.kind == Kind.KING || frontPiece.kind.value > rearPiece.kind.value) {
+            if (frontPiece.kind == Kind.KING || rearPiece.kind != Kind.KING && frontPiece.kind.value > rearPiece.kind.value) {
                 add(Motif.SKEWER, "За фигурой на ${squareName(target)} по той же линии находится цель на ${squareName(rear)}.")
+            } else if (rearPiece.kind == Kind.KING || rearPiece.kind.value > frontPiece.kind.value) {
+                add(Motif.PIN, "Фигура на ${squareName(target)} прикрывает ${squareName(rear)} по линии атаки.")
             }
         }
 
