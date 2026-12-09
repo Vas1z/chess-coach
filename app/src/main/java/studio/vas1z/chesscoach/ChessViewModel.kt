@@ -326,9 +326,17 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
             }
         }
         val score = when (outcome.winner) { null -> 0.5; latest.playerColor -> 1.0; else -> 0.0 }
+        val finalGame = latest.game()
+        val finalMoves = finalGame.history()
+        val ownTurns = finalMoves.indices.filter { finalGame.position(it).turn == latest.playerColor }
+        val byPly = attempts.associateBy { it.ply }
+        val compromisedTurns = ownTurns.count { ply ->
+            val original = byPly[ply]
+            original == null || original.fen != finalGame.position(ply).fen ||
+                original.move != finalMoves[ply].uci || dao.hint(latest.id, ply) != null
+        }
         val input = RatingInput(if (latest.calibration) player.calibrationRating else player.rating, latest.opponent, player.games,
-            score, own, latest.game().let { game -> (0 until game.size).count { game.position(it).turn == latest.playerColor } },
-            latest.calibration, outcome.reason == Ending.RESIGNATION)
+            score, own, ownTurns.size, latest.calibration, outcome.reason == Ending.RESIGNATION, compromisedTurns)
         val update = RatingModel.update(input)
         val calibrationGames = minOf(3, player.calibration + if (latest.calibration) 1 else 0)
         val rating = if (!latest.calibration || calibrationGames == 3) update.next else player.rating

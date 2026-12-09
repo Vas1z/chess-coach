@@ -28,6 +28,7 @@ data class RatingInput(
     val playedTurns: Int,
     val calibration: Boolean,
     val resigned: Boolean,
+    val compromisedTurns: Int = 0,
 )
 
 data class RatingChange(val previous: Int, val next: Int, val confidence: Double) {
@@ -37,6 +38,7 @@ data class RatingChange(val previous: Int, val next: Int, val confidence: Double
 object RatingModel {
     fun update(input: RatingInput): RatingChange {
         require(input.rating in 0..3000 && input.opponent in 0..3000 && input.result in 0.0..1.0)
+        require(input.playedTurns >= 0 && input.compromisedTurns >= 0)
         val expected = 1.0 / (1.0 + 10.0.pow((input.opponent - input.rating) / 500.0))
         val independent = input.initialAttempts.filterNot { it.assisted || it.preliminary }
         val weights = independent.map { 0.4 + it.complexity.coerceIn(0.0, 1.0) * 0.6 }
@@ -49,7 +51,11 @@ object RatingModel {
         val k = if (input.calibration) 190.0 else 56.0 / sqrt(1 + input.previousGames.coerceAtLeast(0) / 12.0)
         val outcomeWeight = when {
             input.resigned && input.playedTurns < 5 -> 0.0
-            input.result > expected -> length * independentFraction.coerceIn(0.0, 1.0)
+            input.result > expected -> {
+                val unaidedFinish = (input.playedTurns - input.compromisedTurns).coerceIn(0, input.playedTurns)
+                val eligibleFraction = unaidedFinish.toDouble() / maxOf(1, input.playedTurns)
+                length * minOf(independentFraction, eligibleFraction).coerceIn(0.0, 1.0)
+            }
             else -> length
         }
         val signal = (input.result - expected) * outcomeWeight

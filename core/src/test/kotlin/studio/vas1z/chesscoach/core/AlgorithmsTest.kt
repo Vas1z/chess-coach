@@ -20,6 +20,8 @@ class AlgorithmsTest {
         val winning = RatingInput(1300, 1300, 0, 1.0, evidence, 25, false, false)
         val full = RatingModel.update(winning)
         assertTrue(full.delta in 1..38)
+        val replayed = RatingModel.update(winning.copy(compromisedTurns = winning.playedTurns))
+        assertTrue(replayed.delta < full.delta)
         assertEquals(0, RatingModel.update(winning.copy(initialAttempts = evidence.map { it.copy(assisted = true) })).delta)
         assertTrue(RatingModel.update(winning.copy(result = 0.0)).delta < 0)
         assertEquals(3000, RatingModel.update(winning.copy(rating = 3000)).next)

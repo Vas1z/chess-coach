@@ -86,14 +86,15 @@ class Stockfish(private val executable: String, private val evaluationFile: (() 
             check(!closed) { "Движок закрыт" }
             for (attempt in 0..1) {
                 try {
-                    return@withContext withTimeout(budget.millis + 6_000L) {
+                    val startupAllowance = if (session == null) 25_000L else 6_000L
+                    return@withContext withTimeout(budget.millis + startupAllowance) {
                         val active = session ?: start().also { session = it }
-                        active.send("setoption name Threads value ${budget.threads}")
-                        active.send("setoption name Hash value ${budget.hash}")
-                        active.send("setoption name MultiPV value $multiPv")
-                        active.send("setoption name UCI_LimitStrength value ${strength?.elo != null}")
-                        if (strength?.elo != null) active.send("setoption name UCI_Elo value ${strength.elo}")
-                        active.send("setoption name Skill Level value ${strength?.skill ?: 20}")
+                        active.option("Threads", budget.threads.toString())
+                        active.option("Hash", budget.hash.toString())
+                        active.option("MultiPV", multiPv.toString())
+                        active.option("UCI_LimitStrength", (strength?.elo != null).toString())
+                        if (strength?.elo != null) active.option("UCI_Elo", strength.elo.toString())
+                        active.option("Skill Level", (strength?.skill ?: 20).toString())
                         active.send("isready")
                         active.until("readyok")
                         active.send(positionCommand)
@@ -161,6 +162,7 @@ class Stockfish(private val executable: String, private val evaluationFile: (() 
     private class Session(private val process: Process) : Closeable {
         private val writer = process.outputStream.bufferedWriter()
         private val lines = Channel<String>(256)
+        private val options = mutableMapOf<String, String>()
         private val job = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 process.inputStream.bufferedReader().use { reader ->
@@ -176,6 +178,12 @@ class Stockfish(private val executable: String, private val evaluationFile: (() 
             writer.write(command)
             writer.newLine()
             writer.flush()
+        }
+
+        fun option(name: String, value: String) {
+            if (options[name] == value) return
+            send("setoption name $name value $value")
+            options[name] = value
         }
 
         suspend fun read(): String {
