@@ -25,6 +25,11 @@
 - [Первоначальное знакомство](rustore/screenshots/01-onboarding.png)
 - [Главная](rustore/screenshots/02-home.png)
 - [Тренировка](rustore/screenshots/03-training.png)
+- [Результат партии](rustore/screenshots/04-result.png)
+- [Разбор партии](rustore/screenshots/05-review.png)
+- [Практическое задание](rustore/screenshots/06-lesson.png)
+- [Палитра и тёмная тема](rustore/screenshots/07-dark-theme.png)
+- [Наборы фигур](rustore/screenshots/08-pieces.png)
 
 ## Публикация
 
@@ -33,7 +38,7 @@
 3. Подписать release APK постоянным ключом. Хранить ключ вне репозитория и использовать тот же ключ для следующих версий. Пример для локальной подписи с интерактивным вводом пароля.
 
    ```bash
-   zipalign -P 16 -f -v 4 app-release-unsigned.apk chesscoach-aligned.apk
+   zipalign -P 16 -f -v 4 ChessCoach-1.0.0-release-unsigned.apk chesscoach-aligned.apk
    apksigner sign --ks /secure/path/owner.jks --out chesscoach-release.apk chesscoach-aligned.apk
    apksigner verify --verbose --print-certs chesscoach-release.apk
    ```
