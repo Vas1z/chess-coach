@@ -33,11 +33,13 @@ class Position private constructor(
     operator fun get(square: Int): Piece? = board[square]
 
     val fen: String get() = "${placement()} ${if (turn == Color.WHITE) "w" else "b"} ${rights()} ${enPassant?.let(::squareName) ?: "-"} $halfmove $fullmove"
+    @Volatile private var repetitionCache: String? = null
     val repetitionKey: String get() {
+        repetitionCache?.let { return it }
         val ep = enPassant?.takeIf { target ->
             legalMoves().any { it.to == target && this[it.from]?.kind == Kind.PAWN && file(it.from) != file(target) }
         }
-        return "${placement()} $turn ${rights()} ${ep?.let(::squareName) ?: "-"}"
+        return "${placement()} $turn ${rights()} ${ep?.let(::squareName) ?: "-"}".also { repetitionCache = it }
     }
 
     private fun placement(): String = (7 downTo 0).joinToString("/") { row ->
@@ -92,7 +94,12 @@ class Position private constructor(
     fun attacked(target: Int, by: Color): Boolean =
         board.indices.any { this[it]?.color == by && attacksFrom(it, target) }
 
-    fun legalMoves(): List<Move> = pseudoMoves().filter { move -> !applyUnchecked(move).inCheck(turn) }
+    @Volatile private var legalCache: List<Move>? = null
+
+    fun legalMoves(): List<Move> = legalCache ?: java.util.Collections.unmodifiableList(generateLegalMoves())
+        .also { legalCache = it }
+
+    private fun generateLegalMoves() = pseudoMoves().filter { move -> !applyUnchecked(move).inCheck(turn) }
 
     private fun pseudoMoves(): List<Move> = buildList {
         for (from in board.indices) {
@@ -241,7 +248,7 @@ class Position private constructor(
     fun perft(depth: Int): Long {
         require(depth >= 0)
         if (depth == 0) return 1
-        val moves = legalMoves()
+        val moves = generateLegalMoves()
         if (depth == 1) return moves.size.toLong()
         return moves.sumOf { applyUnchecked(it).perft(depth - 1) }
     }
@@ -305,6 +312,7 @@ class Game(start: Position = Position.fromFen(), records: List<String> = emptyLi
     val size get() = moves.size
     fun position(ply: Int) = positions[ply]
     fun history(): List<Move> = moves.toList()
+    fun moveAt(ply: Int): Move = moves[ply]
     fun san(ply: Int) = positions[ply].san(moves[ply])
     init { records.forEach { push(current.move(it)) } }
 

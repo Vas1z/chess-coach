@@ -34,11 +34,13 @@ fun SettingsPage(settings: Settings, vm: ChessViewModel, palette: () -> Unit, pi
             SectionTitle("Внешний вид")
             TextButton(palette) { Text("Цвета и тема · ${settings.palette.label}") }
             TextButton(pieces) { Text("Фигуры · ${settings.pieces.label}") }
-            ToggleRow("Анимация фигур", settings.animate) { vm.updateSettings(settings.copy(animate = it)) }
+            if (vm.limitedDevice || settings.mode == AnalysisMode.ECO) Text("Анимация фигур отключена в экономичном режиме.")
+            else ToggleRow("Анимация фигур", settings.animate) { vm.updateSettings(settings.copy(animate = it)) }
             ToggleRow("Тактильная обратная связь", settings.haptic) { vm.updateSettings(settings.copy(haptic = it)) }
         }
         Panel {
             SectionTitle("Режим анализа")
+            if (vm.limitedDevice) Text("Тренировка использует ускоренный анализ. Выбранный режим влияет на глубину разбора партии.")
             AnalysisMode.entries.forEach { option ->
                 RadioRow(option.label, option == settings.mode) { vm.updateSettings(settings.copy(mode = option)) }
             }
@@ -129,7 +131,7 @@ fun AboutPage() {
     val context = androidx.compose.ui.platform.LocalContext.current
     var licenseAsset by rememberSaveable { mutableStateOf<String?>(null) }
     ScreenColumn {
-        Headline("ChessCoach", "Vas1z Studio · версия 1.0.0")
+        Headline("ChessCoach", "Vas1z Studio · версия 1.0.1")
         Panel {
             SectionTitle("Конфиденциальность")
             Text("Регистрация не требуется. Партии, рейтинг, результаты уроков и настройки хранятся на устройстве.")

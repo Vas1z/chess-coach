@@ -6,6 +6,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -82,12 +84,11 @@ fun ChessCoach(vm: ChessViewModel) {
     val profile by vm.profile.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val matches by vm.matches.collectAsStateWithLifecycle()
-    val rows by vm.analyses.collectAsStateWithLifecycle()
-    val attempts by vm.attempts.collectAsStateWithLifecycle()
-    val hints by vm.hints.collectAsStateWithLifecycle()
     val solved by vm.solved.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val reduceMotion = vm.limitedDevice || settings.mode == AnalysisMode.ECO
+    val boardSettings = remember(settings, reduceMotion) { if (reduceMotion) settings.copy(animate = false) else settings }
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route ?: "home"
@@ -157,7 +158,10 @@ fun ChessCoach(vm: ChessViewModel) {
                 }
             },
         ) { padding ->
-            NavHost(nav, "home", Modifier.padding(padding)) {
+            NavHost(nav, "home", Modifier.padding(padding),
+                enterTransition = { if (reduceMotion) EnterTransition.None else androidx.compose.animation.fadeIn() },
+                exitTransition = { if (reduceMotion) ExitTransition.None else androidx.compose.animation.fadeOut() },
+            ) {
                 composable("home") {
                     if (activeProfile == null) LoadingPage()
                     else if (!activeProfile.introduced) IntroPage(
@@ -168,6 +172,9 @@ fun ChessCoach(vm: ChessViewModel) {
                 }
                 composable("learn") { LessonsPage(solved) { nav.navigate("lesson/$it") } }
                 composable("progress") {
+                    val rows by vm.analyses.collectAsStateWithLifecycle()
+                    val attempts by vm.attempts.collectAsStateWithLifecycle()
+                    val hints by vm.hints.collectAsStateWithLifecycle()
                     activeProfile?.let { p ->
                         ProgressPage(p, matches, rows, attempts, hints, solved,
                             history = { nav.navigate("history") }, recommendations = { nav.navigate("recommendations") })
@@ -180,6 +187,7 @@ fun ChessCoach(vm: ChessViewModel) {
                     }
                 }
                 composable("calibration-result") {
+                    val rows by vm.analyses.collectAsStateWithLifecycle()
                     activeProfile?.let { p ->
                         CalibrationResultPage(p, matches, rows) { nav.navigate("recommendations") }
                     }
@@ -189,7 +197,7 @@ fun ChessCoach(vm: ChessViewModel) {
                     Box {
                         val match = session.match?.takeIf { it.id == id }
                         if (match == null) LoadingPage()
-                        else GamePage(match, session, settings, activeProfile ?: Profile(), vm, result = {
+                        else GamePage(match, session, boardSettings, activeProfile ?: Profile(), vm, result = {
                             nav.navigate("result/$id") { popUpTo("play/{id}") { inclusive = true } }
                         })
                     }
@@ -212,14 +220,16 @@ fun ChessCoach(vm: ChessViewModel) {
                 composable("review/{id}") { back ->
                     val id = back.arguments?.getString("id").orEmpty()
                     Box {
-                        session.match?.takeIf { it.id == id }?.let { ReviewPage(it, session, settings, vm::retry) } ?: LoadingPage()
+                        session.match?.takeIf { it.id == id }?.let { ReviewPage(it, session, boardSettings, vm::retry) } ?: LoadingPage()
                     }
                 }
                 composable("lesson/{id}") { back ->
                     val id = back.arguments?.getString("id")
-                    Curriculum.lessons.firstOrNull { it.id == id }?.let { LessonPage(it, settings, solved, vm::taskSolved) }
+                    Curriculum.lessons.firstOrNull { it.id == id }?.let { LessonPage(it, boardSettings, solved, vm::taskSolved) }
                 }
                 composable("recommendations") {
+                    val rows by vm.analyses.collectAsStateWithLifecycle()
+                    val attempts by vm.attempts.collectAsStateWithLifecycle()
                     RecommendationsPage(matches, rows, attempts, solved) { nav.navigate("lesson/$it") }
                 }
                 composable("history") {

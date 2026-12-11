@@ -75,6 +75,14 @@ data class MoveAssessment(
     val preliminary: Boolean,
 )
 
+fun reusablePlayedLine(lines: List<Line>, move: Move): Line? {
+    val best = lines.minByOrNull { it.rank } ?: return null
+    if (best.bounded || best.depth < 8) return null
+    return lines.firstOrNull {
+        !it.bounded && it.depth >= 8 && kotlin.math.abs(best.depth - it.depth) <= 4 && it.pv.firstOrNull() == move.uci
+    }
+}
+
 object MoveAnalyzer {
     fun assess(before: Position, move: Move, candidates: List<Line>, played: Line?): MoveAssessment {
         val legal = before.legalMoves()

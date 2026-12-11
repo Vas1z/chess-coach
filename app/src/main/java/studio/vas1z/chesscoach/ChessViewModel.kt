@@ -28,6 +28,8 @@ import java.util.UUID
 
 data class SessionUi(
     val match: Match? = null,
+    // This game snapshot is read-only after publication to the UI.
+    val game: Game? = null,
     val busy: Boolean = false,
     val detail: String? = null,
     val hint: Move? = null,
@@ -89,14 +91,26 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
         return target.absolutePath
     }
 
+    private val power = requireNotNull(application.getSystemService(PowerManager::class.java))
+    val limitedDevice: Boolean = run {
+        val memory = requireNotNull(application.getSystemService(ActivityManager::class.java))
+        val info = ActivityManager.MemoryInfo()
+        memory.getMemoryInfo(info)
+        val model = Build.MODEL.uppercase(java.util.Locale.ROOT)
+        val spark20c = "SPARK 20C" in model || ("TECNO".equals(Build.MANUFACTURER, ignoreCase = true) &&
+            Regex("""BG7N?""").containsMatchIn(model))
+        spark20c || memory.isLowRamDevice || info.totalMem in 1..4L * 1024 * 1024 * 1024
+    }
+
     private val sharing = SharingStarted.Eagerly
+    private val whileScreenOpen = SharingStarted.WhileSubscribed(5_000)
     val profile = dao.profileFlow().stateIn(viewModelScope, sharing, null)
     val settings = preferences.data.stateIn(viewModelScope, sharing, Settings())
     val matches = dao.matchesFlow().stateIn(viewModelScope, sharing, emptyList())
     val solved = dao.solvedFlow().stateIn(viewModelScope, sharing, emptyList())
-    val analyses = dao.analysesFlow().stateIn(viewModelScope, sharing, emptyList())
-    val attempts = dao.attemptsFlow().stateIn(viewModelScope, sharing, emptyList())
-    val hints = dao.hintsFlow().stateIn(viewModelScope, sharing, emptyList())
+    val analyses = dao.analysesFlow().stateIn(viewModelScope, whileScreenOpen, emptyList())
+    val attempts = dao.attemptsFlow().stateIn(viewModelScope, whileScreenOpen, emptyList())
+    val hints = dao.hintsFlow().stateIn(viewModelScope, whileScreenOpen, emptyList())
     private val _session = MutableStateFlow(SessionUi())
     val session = _session.asStateFlow()
     private val _message = MutableStateFlow<String?>(null)
@@ -202,14 +216,16 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
         val current = _session.value
         val match = current.match ?: return@mutate
         if (current.busy || match.ending != null) return@mutate
-        val game = match.game()
-        if (game.current.turn != match.playerColor || move !in game.current.legalMoves()) return@mutate
-        val ply = game.size
-        val fen = game.current.fen
-        game.push(move)
-        val outcome = game.automaticOutcome()
-        val updated = match.copy(records = game.history().joinToString(" ") { it.uci }, ending = outcome?.reason?.name,
-            winner = outcome?.winner?.name)
+        val (ply, fen, updated) = withContext(Dispatchers.Default) {
+            val game = match.game()
+            if (game.current.turn != match.playerColor || move !in game.current.legalMoves()) return@withContext null
+            val ply = game.size
+            val fen = game.current.fen
+            game.push(move)
+            val outcome = game.automaticOutcome()
+            Triple(ply, fen, match.copy(records = game.history().joinToString(" ") { it.uci }, ending = outcome?.reason?.name,
+                winner = outcome?.winner?.name))
+        } ?: return@mutate
         database.withTransaction {
             val assisted = dao.hint(match.id, ply) != null
             dao.remember(Attempt(match.id, ply, fen, move.uci, assisted))
@@ -220,26 +236,31 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
     }
 
     fun undo() = mutate {
-        val match = _session.value.match ?: return@mutate
-        if (match.calibration || match.ending != null) return@mutate
-        val game = match.game()
-        if (game.history().indices.none { game.position(it).turn == match.playerColor }) return@mutate
+        val current = _session.value
+        val match = current.match ?: return@mutate
+        val previous = current.game ?: return@mutate
+        if (match.calibration || match.ending != null ||
+            (0 until previous.size).none { previous.position(it).turn == match.playerColor }) return@mutate
         stopSearch()
-        do { game.undo() } while (game.size > 0 && game.current.turn != match.playerColor)
+        val game = withContext(Dispatchers.Default) {
+            match.game().apply { do { undo() } while (size > 0 && this.current.turn != match.playerColor) }
+        }
         val revised = match.copy(records = game.history().joinToString(" ") { it.uci })
         dao.save(revised)
         display(revised)
         startSearch { token ->
-            val evaluation = analyze(game, game.size, token, budget(), 1)
+            val evaluation = analyze(game, game.size, token, budget(quick = true), 1)
             ensureVersion(token)
             _session.update { it.copy(positionScore = evaluation.lines.firstOrNull()?.score) }
         }
     }
 
     fun end(resigned: Boolean, prospective: Move? = null) = mutate {
-        val match = _session.value.match ?: return@mutate
+        val current = _session.value
+        val match = current.match ?: return@mutate
         if (match.ending != null) return@mutate
-        val outcome = if (resigned) Outcome(match.playerColor.other, Ending.RESIGNATION) else match.game().claimableDraw(prospective)
+        val outcome = if (resigned) Outcome(match.playerColor.other, Ending.RESIGNATION)
+            else withContext(Dispatchers.Default) { current.game?.claimableDraw(prospective) }
         if (outcome == null) return@mutate
         stopSearch()
         val revised = match.copy(ending = outcome.reason.name, winner = outcome.winner?.name)
@@ -251,10 +272,10 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
     fun hint(level: Int) {
         val ui = _session.value
         val match = ui.match ?: return
-        val game = match.game()
+        val game = ui.game ?: return
         if (ui.busy || match.calibration || match.ending != null || game.current.turn != match.playerColor || level !in 1..3) return
         startSearch { token ->
-            val result = analyze(game, game.size, token, budget(), 2)
+            val result = analyze(game, game.size, token, budget(quick = true), 1)
             val move = result.bestMove?.let(game.current::move) ?: return@startSearch
             if (generation != token) return@startSearch
             database.withTransaction {
@@ -282,18 +303,24 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
     }
 
     private suspend fun display(match: Match) {
+        val token = generation
         val rows = dao.analysis(match.id)
-        val game = match.game()
-        val valid = rows.filter { it.ply in 0 until game.size && game.history()[it.ply].uci == it.move && game.position(it.ply).fen == it.fen }
-        val last = valid.lastOrNull { game.position(it.ply).turn == match.playerColor }
+        val current = _session.value
+        val (game, valid, last) = withContext(Dispatchers.Default) {
+            val game = current.game?.takeIf { current.match?.id == match.id && current.match.records == match.records }
+                ?: match.game()
+            val valid = rows.filter { it.ply in 0 until game.size && game.moveAt(it.ply).uci == it.move && game.position(it.ply).fen == it.fen }
+            Triple(game, valid, valid.lastOrNull { game.position(it.ply).turn == match.playerColor })
+        }
+        ensureVersion(token)
         _session.update {
-            it.copy(match = match, comment = last, hint = null, rows = valid,
+            it.copy(match = match, game = game, comment = last, hint = null, rows = valid,
                 positionScore = if (it.match?.records == match.records) it.positionScore else null)
         }
     }
 
     private suspend fun progress(match: Match, token: Long) {
-        val game = match.game()
+        val game = withContext(Dispatchers.Default) { match.game() }
         val rows = dao.analysis(match.id).toMutableList()
         if (match.ending != null) {
             val initial = dao.attempts(match.id)
@@ -328,29 +355,32 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
         val lastPly = game.size - 1
         if (!match.calibration && lastPly >= 0 && game.current.turn != match.playerColor) {
             val before = game.position(lastPly)
-            val move = game.history()[lastPly]
+            val move = game.moveAt(lastPly)
             if (rows.none { it.matches(lastPly, move.uci, before.fen) }) {
                 _session.update { it.copy(detail = "Тренер рассматривает варианты") }
-                val row = assess(match, before, move, lastPly, game.history().take(lastPly), token, rows)
+                val row = assess(match, before, move, lastPly, game.history().take(lastPly), token, rows, interactive = true)
                 dao.save(row)
                 display(match)
             }
         }
         if (game.current.turn == match.playerColor) return
         _session.update { it.copy(detail = "Бот выбирает ход") }
-        val strength = Bot.strength(match.opponent, budget())
-        val result = stockfish.search(game.current, token, strength.budget, strength.alternatives, strength = strength,
+        val strength = Bot.strength(match.opponent, budget(quick = true))
+        val alternatives = if (conserveResources()) minOf(strength.alternatives, 3) else strength.alternatives
+        val result = stockfish.search(game.current, token, strength.budget, alternatives, strength = strength,
             startFen = game.position(0).fen, history = game.history())
+        val updated = withContext(Dispatchers.Default) {
+            val answer = Bot.select(game.current, match.opponent, result, kotlin.random.Random(match.id.hashCode() xor game.size))
+                ?: error("Движок не вернул легальный ход")
+            game.push(answer)
+            val outcome = game.automaticOutcome() ?: game.claimableDraw()
+            match.copy(records = game.history().joinToString(" ") { it.uci }, ending = outcome?.reason?.name,
+                winner = outcome?.winner?.name)
+        }
         ensureVersion(token)
-        val answer = Bot.select(game.current, match.opponent, result, kotlin.random.Random(match.id.hashCode() xor game.size))
-        if (answer == null) error("Движок не вернул легальный ход")
-        game.push(answer)
-        val outcome = game.automaticOutcome() ?: game.claimableDraw()
-        val updated = match.copy(records = game.history().joinToString(" ") { it.uci }, ending = outcome?.reason?.name,
-            winner = outcome?.winner?.name)
         dao.save(updated)
         display(updated)
-        if (outcome != null) progress(updated, token)
+        if (updated.ending != null) progress(updated, token)
     }
 
     private suspend fun finish(match: Match, rows: List<AnalysisRow>, attempts: List<Attempt>) = database.withTransaction {
@@ -391,19 +421,24 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
 
     private suspend fun assess(
         match: Match, before: Position, move: Move, ply: Int, prefix: List<Move>?, token: Long, prior: List<AnalysisRow>,
-    ): AnalysisRow {
-        val limit = budget()
+        interactive: Boolean = false,
+    ): AnalysisRow = withContext(Dispatchers.Default) {
+        val limit = budget(quick = interactive)
         val root = Position.START.takeIf { prefix != null }
-        val best = stockfish.search(before, token, limit, 3, startFen = root, history = prefix.orEmpty())
-        val exact = stockfish.search(before, token, limit, 1, move, startFen = root, history = prefix.orEmpty())
-        ensureVersion(token)
-        check(best.version == token && exact.version == token && best.fen == before.fen && exact.fen == before.fen)
-        val assessment = MoveAnalyzer.assess(before, move, best.lines, exact.lines.firstOrNull())
+        val best = stockfish.search(before, token, limit, if (interactive && conserveResources()) 2 else 3,
+            startFen = root, history = prefix.orEmpty())
+        val played = reusablePlayedLine(best.lines, move) ?: stockfish.search(before, token, limit, 1, move,
+            startFen = root, history = prefix.orEmpty()).let { exact ->
+            check(exact.version == token && exact.fen == before.fen)
+            exact.lines.firstOrNull()
+        }
+        check(best.version == token && best.fen == before.fen)
+        val assessment = MoveAnalyzer.assess(before, move, best.lines, played)
         val recurring = prior.filter { it.ply < ply }.flatMap { it.motifs.split(' ') }.groupingBy { it }.eachCount()
             .filterValues { it >= 2 }.keys.mapNotNull { value -> Motif.entries.firstOrNull { it.name == value } }.toSet()
         val coach = CoachEngine.comment(before, move, assessment, match.opponent, recurring)
         val playerScore = coach.score?.let { if (before.turn == match.playerColor) it else it.opposite() }
-        return AnalysisRow(match.id, ply, move.uci, before.fen, coach.title, coach.body, coach.motifs.joinToString(" ") { it.name },
+        AnalysisRow(match.id, ply, move.uci, before.fen, coach.title, coach.body, coach.motifs.joinToString(" ") { it.name },
             coach.best.joinToString(" "), coach.reply.joinToString(" "), playerScore?.display().orEmpty(), playerScore?.chance(),
             coach.evidence.probabilityLoss, coach.evidence.complexity, coach.evidence.preliminary)
     }
@@ -416,13 +451,20 @@ class ChessViewModel(private val application: Application) : AndroidViewModel(ap
     private fun AnalysisRow.matches(ply: Int, move: String, fen: String) = this.ply == ply && this.move == move && this.fen == fen
     private fun ensureVersion(token: Long) { if (generation != token) throw CancellationException() }
 
-    private fun budget(): Budget {
-        val memory = application.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val power = application.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val hot = Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
-        if (hot || power.isPowerSaveMode || memory.isLowRamDevice) return Budget(9, 400, 55_000, hash = 8)
-        return when (settings.value.mode) {
-            AnalysisMode.ECO -> Budget(10, 450, 70_000, hash = 8)
+    private fun powerConstrained(): Boolean = power.isPowerSaveMode ||
+        (Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE)
+
+    private fun conserveResources(): Boolean =
+        limitedDevice || settings.value.mode == AnalysisMode.ECO || powerConstrained()
+
+    private fun budget(quick: Boolean = false): Budget {
+        val mode = settings.value.mode
+        if (mode == AnalysisMode.ECO || powerConstrained() || limitedDevice && (quick || mode != AnalysisMode.DEEP)) {
+            return if (quick) Budget(10, 230, 40_000, hash = 8) else Budget(12, 400, 85_000, hash = 8)
+        }
+        if (limitedDevice) return Budget(16, 1100, 340_000, hash = 8)
+        return when (mode) {
+            AnalysisMode.ECO -> Budget(10, 230, 40_000, hash = 8)
             AnalysisMode.BALANCED -> Budget(13, 725, 220_000, hash = 16)
             AnalysisMode.DEEP -> Budget(18, 2200, 900_000, hash = 32, threads = 2)
         }

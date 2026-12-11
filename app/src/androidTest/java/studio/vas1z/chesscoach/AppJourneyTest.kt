@@ -28,8 +28,10 @@ class AppJourneyTest {
         device.onNodeWithText("Подсказка").performScrollTo().performClick()
         device.onNodeWithText("Показать ход").performClick()
         device.waitUntil(120_000) { device.onAllNodesWithText("Рекомендованный ход", substring = true).fetchSemanticsNodes().isNotEmpty() }
-        device.onNodeWithContentDescription("e2, пешка, белые").performScrollTo().performClick()
-        device.onNodeWithContentDescription("e4, пусто").performClick()
+        val pawn = device.onNodeWithContentDescription("e2, пешка, белые").performScrollTo()
+        val from = pawn.fetchSemanticsNode().boundsInRoot.center
+        val to = device.onNodeWithContentDescription("e4, пусто").fetchSemanticsNode().boundsInRoot.center
+        device.onRoot().performTouchInput { swipe(from, to, durationMillis = 350) }
         device.waitUntil(45_000) { device.onAllNodesWithContentDescription("e4, пешка, белые").fetchSemanticsNodes().isNotEmpty() && visible("Твой ход") }
         device.onNodeWithText("Отмена хода").performScrollTo().performClick()
         device.waitUntil(35_000) { device.onAllNodesWithContentDescription("e2, пешка, белые").fetchSemanticsNodes().isNotEmpty() && visible("Твой ход") }

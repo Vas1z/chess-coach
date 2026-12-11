@@ -1,7 +1,6 @@
 package studio.vas1z.chesscoach
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -21,15 +20,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.PathParser
@@ -37,6 +37,7 @@ import studio.vas1z.chesscoach.core.*
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.roundToInt
 
 private val shapes = mapOf(
     PieceSet.MATERIAL to listOf(
@@ -65,35 +66,48 @@ private val shapes = mapOf(
     ),
 )
 
+private val piecePaths by lazy { shapes.mapValues { (_, paths) -> paths.map(PathParser::createPathFromPathData) } }
+
+private class PiecePaints(white: Boolean, set: PieceSet) {
+    val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (white) 0xFFFFFBEC.toInt() else 0xFF25372D.toInt()
+    }
+    val border = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = if (set == PieceSet.MINIMAL) 0.8f else 1.15f
+        strokeJoin = android.graphics.Paint.Join.ROUND
+        color = if (white) 0xFF354D3E.toInt() else 0xFFC6DACE.toInt()
+    }
+    val detail = android.graphics.Paint(border).apply {
+        color = if (white) border.color else 0xFFE1E9D7.toInt()
+        style = android.graphics.Paint.Style.FILL
+    }
+}
+
+private fun DrawScope.drawPiece(
+    piece: Piece, set: PieceSet, paints: PiecePaints, x: Float, y: Float, width: Float, height: Float,
+) {
+    val path = piecePaths.getValue(set)[piece.kind.ordinal]
+    drawIntoCanvas { canvas ->
+        val native = canvas.nativeCanvas
+        native.save()
+        native.translate(x, y)
+        native.scale(width / 32f, height / 32f)
+        native.drawPath(path, paints.fill)
+        native.drawPath(path, paints.border)
+        when (piece.kind) {
+            Kind.KNIGHT -> native.drawCircle(13f, 10.5f, 1.05f, paints.detail)
+            Kind.BISHOP -> native.drawLine(18f, 8.5f, 14f, 15f, paints.detail)
+            else -> Unit
+        }
+        native.restore()
+    }
+}
+
 @Composable
 fun PieceIcon(piece: Piece, set: PieceSet, modifier: Modifier = Modifier) {
-    val path = remember(piece.kind, set) { PathParser.createPathFromPathData(shapes.getValue(set)[piece.kind.ordinal]) }
-    val white = piece.color == Color.WHITE
-    val fill = if (white) UiColor(0xFFFFFBEC) else UiColor(0xFF25372D)
-    val border = if (white) UiColor(0xFF354D3E) else UiColor(0xFFC6DACE)
-    Canvas(modifier) {
-        drawIntoCanvas { canvas ->
-            val native = canvas.nativeCanvas
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            native.save()
-            native.scale(size.width / 32f, size.height / 32f)
-            paint.color = fill.toArgb()
-            native.drawPath(path, paint)
-            paint.style = android.graphics.Paint.Style.STROKE
-            paint.strokeWidth = if (set == PieceSet.MINIMAL) 0.8f else 1.15f
-            paint.strokeJoin = android.graphics.Paint.Join.ROUND
-            paint.color = border.toArgb()
-            native.drawPath(path, paint)
-            if (piece.kind in listOf(Kind.KNIGHT, Kind.BISHOP)) {
-                paint.color = if (white) border.toArgb() else 0xFFE1E9D7.toInt()
-                if (piece.kind == Kind.KNIGHT) {
-                    paint.style = android.graphics.Paint.Style.FILL
-                    native.drawCircle(13f, 10.5f, 1.05f, paint)
-                } else native.drawLine(18f, 8.5f, 14f, 15f, paint)
-            }
-            native.restore()
-        }
-    }
+    val paints = remember(piece.color, set) { PiecePaints(piece.color == Color.WHITE, set) }
+    Canvas(modifier) { drawPiece(piece, set, paints, 0f, 0f, size.width, size.height) }
 }
 
 @Composable
@@ -113,7 +127,7 @@ fun Chessboard(
     val haptic = LocalHapticFeedback.current
     val moves = remember(position, onMove != null) { if (onMove != null) position.legalMoves() else emptyList() }
     val checked = remember(position) { position.king(position.turn).takeIf { position.inCheck() } }
-    val targetSquares = moves.filter { it.from == selected }.mapTo(mutableSetOf()) { it.to }
+    val targetSquares = remember(moves, selected) { moves.filter { it.from == selected }.mapTo(mutableSetOf()) { it.to } }
     val light = MaterialTheme.colorScheme.secondaryContainer
     val dark = MaterialTheme.colorScheme.primary
     val lastColor = MaterialTheme.colorScheme.tertiaryContainer
@@ -205,27 +219,39 @@ fun Chessboard(
         }
         fun columnOf(square: Int) = if (flipped) 7 - file(square) else file(square)
         fun rowOf(square: Int) = if (flipped) rank(square) else 7 - rank(square)
-        for (square in 0..63) {
-            val piece = position[square] ?: continue
-            if (square == dragFrom) continue
-            val isMoved = last?.to == square
-            key(square, piece, last) {
-                val start = if (isMoved) last?.from else null
-                var progress by remember { mutableStateOf(if (start != null && settings.animate) 0f else 1f) }
-                LaunchedEffect(start, settings.animate) { progress = 1f }
-                val t by animateFloatAsState(progress, if (settings.animate) tween(180) else snap(), label = "piece")
-                val x = columnOf(square) * t + columnOf(start ?: square) * (1f - t)
-                val y = rowOf(square) * t + rowOf(start ?: square) * (1f - t)
-                PieceIcon(piece, settings.pieces, Modifier.offset(x = cell * (x + 0.08f), y = cell * (y + 0.08f)).size(cell * 0.84f))
+        val animated = last?.takeIf { settings.animate && position[it.to] != null }
+        val pieceSet = settings.pieces
+        val whitePaint = remember(pieceSet) { PiecePaints(true, pieceSet) }
+        val blackPaint = remember(pieceSet) { PiecePaints(false, pieceSet) }
+        val hidden = dragFrom
+        Canvas(Modifier.matchParentSize()) {
+            val tile = size.width / 8f
+            val icon = tile * 0.84f
+            for (square in 0..63) {
+                val piece = position[square] ?: continue
+                if (square == hidden || square == animated?.to) continue
+                val paints = if (piece.color == Color.WHITE) whitePaint else blackPaint
+                drawPiece(piece, pieceSet, paints, (columnOf(square) + 0.08f) * tile,
+                    (rowOf(square) + 0.08f) * tile, icon, icon)
             }
         }
-        val point = dragPoint
-        val dragged = dragFrom?.let { position[it] }
-        if (point != null && dragged != null) {
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            val x = with(density) { point.x.toDp() }
-            val y = with(density) { point.y.toDp() }
-            PieceIcon(dragged, settings.pieces, Modifier.offset(x - cell * 0.47f, y - cell * 0.47f).size(cell * 0.94f))
+        if (animated != null && hidden != animated.to) {
+            val piece = requireNotNull(position[animated.to])
+            val progress = remember(animated, position) { Animatable(0f) }
+            LaunchedEffect(progress) { progress.animateTo(1f, tween(180)) }
+            PieceIcon(piece, pieceSet, Modifier.offset {
+                val t = progress.value
+                val x = columnOf(animated.from) + (columnOf(animated.to) - columnOf(animated.from)) * t
+                val y = rowOf(animated.from) + (rowOf(animated.to) - rowOf(animated.from)) * t
+                IntOffset((cell.toPx() * (x + 0.08f)).roundToInt(), (cell.toPx() * (y + 0.08f)).roundToInt())
+            }.size(cell * 0.84f))
+        }
+        hidden?.let { position[it] }?.let { dragged ->
+            PieceIcon(dragged, pieceSet, Modifier.offset {
+                val point = dragPoint ?: Offset.Zero
+                val center = (cell * 0.47f).toPx()
+                IntOffset((point.x - center).roundToInt(), (point.y - center).roundToInt())
+            }.size(cell * 0.94f))
         }
         if (arrow != null) {
             Canvas(Modifier.matchParentSize()) {

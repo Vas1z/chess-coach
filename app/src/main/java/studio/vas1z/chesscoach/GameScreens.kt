@@ -4,7 +4,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -55,9 +56,11 @@ fun SectionTitle(text: String) {
     Text(text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
 }
 
+private enum class DrawClaim { NOW, NEXT_MOVE }
+
 @Composable
 fun GamePage(match: Match, ui: SessionUi, settings: Settings, profile: Profile, vm: ChessViewModel, result: () -> Unit) {
-    val game = remember(match.records) { match.game() }
+    val game = requireNotNull(ui.game)
     var flip by rememberSaveable(match.id) { mutableStateOf(match.playerColor == Color.BLACK) }
     var showHints by rememberSaveable { mutableStateOf(false) }
     var confirm by rememberSaveable { mutableStateOf(false) }
@@ -67,14 +70,23 @@ fun GamePage(match: Match, ui: SessionUi, settings: Settings, profile: Profile, 
     val isPlayer = game.current.turn == match.playerColor
     val row = ui.comment
     val canUndo = !complete && (0 until game.size).any { game.position(it).turn == match.playerColor }
+    val drawClaim by produceState<DrawClaim?>(null, game, isPlayer, complete) {
+        value = if (!isPlayer || complete) null else withContext(Dispatchers.Default) {
+            when {
+                game.claimableDraw() != null -> DrawClaim.NOW
+                game.size >= 7 && game.current.legalMoves().any { game.claimableDraw(it) != null } -> DrawClaim.NEXT_MOVE
+                else -> null
+            }
+        }
+    }
     ScreenColumn {
         PlayerStrip("Тренировочный бот", match.opponent, match.playerColor.other, settings, !isPlayer && !complete)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!match.calibration) EvaluationMeter(ui.positionScore?.chance() ?: row?.chance, ui.positionScore?.display() ?: row?.score,
                 flip == (match.playerColor == Color.WHITE))
-            Chessboard(game.current, settings, Modifier.weight(1f), flip, game.history().lastOrNull(), ui.hint,
+            Chessboard(game.current, settings, Modifier.weight(1f), flip, if (game.size > 0) game.moveAt(game.size - 1) else null, ui.hint,
                 if (!ui.busy && !complete && isPlayer && ui.error == null) { move ->
-                    if (claimNext && game.claimableDraw(move) != null) vm.end(false, move) else if (!claimNext) vm.play(move)
+                    if (claimNext) vm.end(false, move) else vm.play(move)
                     claimNext = false
                 } else null)
         }
@@ -90,7 +102,7 @@ fun GamePage(match: Match, ui: SessionUi, settings: Settings, profile: Profile, 
             Text(status, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
             TextButton(onClick = { flip = !flip }) { Text("Перевернуть") }
         }
-        if (ui.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (ui.busy && settings.animate) LinearProgressIndicator(Modifier.fillMaxWidth())
         ui.error?.let { error ->
             Panel {
                 Text(error)
@@ -109,11 +121,16 @@ fun GamePage(match: Match, ui: SessionUi, settings: Settings, profile: Profile, 
         }
         if (game.size > 0) Panel {
             Text("История ходов", style = MaterialTheme.typography.titleMedium)
-            val historyScroll = rememberScrollState()
-            LaunchedEffect(game.size, historyScroll.maxValue) { historyScroll.scrollTo(historyScroll.maxValue) }
-            Row(Modifier.horizontalScroll(historyScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (0 until game.size).chunked(2).forEach { entries ->
-                    Text("${entries.first() / 2 + 1}. ${entries.joinToString("  ") { game.san(it) }}", style = MaterialTheme.typography.bodyMedium)
+            val historyScroll = rememberLazyListState()
+            val numberOfTurns = (game.size + 1) / 2
+            LaunchedEffect(game.size) { historyScroll.scrollToItem(numberOfTurns - 1) }
+            LazyRow(state = historyScroll, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(numberOfTurns) { turn ->
+                    val notation = remember(game, turn) {
+                        val from = turn * 2
+                        (from until minOf(from + 2, game.size)).joinToString("  ") { game.san(it) }
+                    }
+                    Text("${turn + 1}. $notation", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -129,9 +146,8 @@ fun GamePage(match: Match, ui: SessionUi, settings: Settings, profile: Profile, 
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton({ confirm = true }) { Text("Сдаться") }
-                if (isPlayer && game.claimableDraw() != null) TextButton({ vm.end(false) }) { Text("Заявить ничью") }
-                else if (isPlayer && (game.current.halfmove >= 99 ||
-                        game.size >= 7 && game.current.legalMoves().any { game.claimableDraw(it) != null })) {
+                if (isPlayer && drawClaim == DrawClaim.NOW) TextButton({ vm.end(false) }) { Text("Заявить ничью") }
+                else if (isPlayer && drawClaim == DrawClaim.NEXT_MOVE) {
                     TextButton({ claimNext = !claimNext }) { Text(if (claimNext) "Отмена заявления" else "Заявить следующим ходом") }
                 }
             }
@@ -202,7 +218,7 @@ fun endingText(reason: Ending?): String = when (reason) {
 
 @Composable
 fun ResultPage(match: Match, ui: SessionUi, retry: () -> Unit, review: () -> Unit, next: () -> Unit) {
-    val game = remember(match.records) { match.game() }
+    val game = requireNotNull(ui.game)
     val own = ui.rows.filter { game.position(it.ply).turn == match.playerColor && !it.preliminary }
     val delta = if (match.nextRating != null && match.previousRating != null) match.nextRating - match.previousRating else null
     ScreenColumn {
@@ -239,7 +255,7 @@ fun accuracy(rows: List<AnalysisRow>): String = if (rows.isEmpty()) "Недос�
 
 @Composable
 fun ReviewPage(match: Match, ui: SessionUi, settings: Settings, retry: () -> Unit) {
-    val game = remember(match.records) { match.game() }
+    val game = requireNotNull(ui.game)
     var cursor by rememberSaveable(match.id) { mutableIntStateOf(0) }
     var flipped by rememberSaveable(match.id) { mutableStateOf(match.playerColor == Color.BLACK) }
     var variation by remember { mutableStateOf<Pair<Position, List<String>>?>(null) }
@@ -265,7 +281,7 @@ fun ReviewPage(match: Match, ui: SessionUi, settings: Settings, retry: () -> Uni
             Text(if (step > 0) "Ход $step из ${game.size} · ${game.san(step - 1)}" else "Начальная позиция")
             TextButton({ flipped = !flipped }) { Text("Перевернуть") }
         }
-        Chessboard(game.position(step), settings, Modifier.fillMaxWidth(), flipped, game.history().getOrNull(step - 1))
+        Chessboard(game.position(step), settings, Modifier.fillMaxWidth(), flipped, if (step > 0) game.moveAt(step - 1) else null)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton({ cursor = 0 }, enabled = step > 0) { Text("Начало") }
             TextButton({ cursor = step - 1 }, enabled = step > 0) { Text("Назад") }

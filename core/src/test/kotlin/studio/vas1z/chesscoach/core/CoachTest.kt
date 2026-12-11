@@ -87,6 +87,18 @@ class CoachTest {
         }
     }
 
+    @Test fun reusesOnlyComparableUnboundedPlayedLine() {
+        val start = Position.fromFen()
+        val move = start.move("d2d4")
+        val best = Line(1, 13, Score.Centipawns(29), listOf("e2e4"))
+        val played = Line(2, 12, Score.Centipawns(22), listOf("d2d4", "d7d5"))
+        assertEquals(played, reusablePlayedLine(listOf(best, played), move))
+        assertNull(reusablePlayedLine(listOf(best), move))
+        assertNull(reusablePlayedLine(listOf(best, played.copy(bounded = true)), move))
+        assertNull(reusablePlayedLine(listOf(best, played.copy(depth = 8)), move))
+        assertNull(reusablePlayedLine(listOf(best.copy(bounded = true), played), move))
+    }
+
     @Test fun searchQualityThresholdsAndMateScores() {
         val start = Position.fromFen()
         val move = start.move("a2a3")
