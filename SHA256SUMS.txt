@@ -1,2 +1,2 @@
-39f58549f96e7401ee133a31fbe2b68863d6d5623e9942fc9ff280cdf0356696  ChessCoach-1.0.0-debug.apk
+f44226a93adf0170f1139cc7bff20f6b48fa5d519c35d08e32c5f0d598a5b890  ChessCoach-1.0.1-debug.apk
 f5a9f81282f6d31c741b396661428e7c96a2baf951029321e4a5bb85acf197d3  stockfish-19-corresponding-source.tar.gz

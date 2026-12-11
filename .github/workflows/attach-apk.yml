@@ -2,7 +2,7 @@ name: Attach ChessCoach APK
 on:
   push:
     branches:
-      - downloads/v1.0.0
+      - downloads/v1.0.1
   workflow_dispatch:
 permissions:
   contents: write
@@ -13,11 +13,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify and attach to v1.0.0
+      - name: Verify and attach to v1.0.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          unzip -q ChessCoach-1.0.0-debug.apk.zip
+          unzip -q ChessCoach-1.0.1-debug.apk.zip
           sha256sum -c SHA256SUMS.txt
-          gh release upload v1.0.0 ChessCoach-1.0.0-debug.apk stockfish-19-corresponding-source.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
+          gh release upload v1.0.1 ChessCoach-1.0.1-debug.apk stockfish-19-corresponding-source.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
